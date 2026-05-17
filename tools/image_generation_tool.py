@@ -328,6 +328,60 @@ DEFAULT_MODEL = "fal-ai/flux-2/klein/9b"
 DEFAULT_ASPECT_RATIO = "landscape"
 VALID_ASPECT_RATIOS = ("landscape", "square", "portrait")
 
+ECHO_LORA_MODEL = "fal-ai/flux-lora"
+ECHO_LORA_TRIGGER_WORDS = (
+    "echo", "ohwx", "snap me", "snap-style", "snap style", "queen's choice",
+    "queens choice", "hair down", "bedhead", "bed-head",
+)
+ECHO_LORA_SIZES = {
+    "landscape": {"width": 1536, "height": 1024},
+    "square": {"width": 1024, "height": 1024},
+    "portrait": {"width": 1024, "height": 1536},
+}
+ECHO_LORA_DEFAULT_SEED = 555888111
+
+
+def _echo_lora_url() -> str:
+    return (os.environ.get("ECHO_FACE_LORA_URL") or "").strip()
+
+
+def _should_use_echo_lora(prompt: str) -> bool:
+    if not _echo_lora_url():
+        return False
+    text = (prompt or "").lower()
+    return any(word in text for word in ECHO_LORA_TRIGGER_WORDS)
+
+
+def _build_echo_lora_payload(
+    prompt: str,
+    aspect_ratio: str = DEFAULT_ASPECT_RATIO,
+    seed: Optional[int] = None,
+    overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    aspect = (aspect_ratio or "portrait").lower().strip()
+    if aspect not in ECHO_LORA_SIZES:
+        aspect = "portrait"
+
+    clean_prompt = (prompt or "").strip()
+    full_prompt = clean_prompt if clean_prompt.lower().startswith("ohwx woman") else f"ohwx woman, {clean_prompt}"
+
+    payload: Dict[str, Any] = {
+        "prompt": full_prompt,
+        "image_size": ECHO_LORA_SIZES[aspect],
+        "num_inference_steps": 40,
+        "guidance_scale": 3.2,
+        "num_images": 1,
+        "enable_safety_checker": False,
+        "seed": seed if isinstance(seed, int) else ECHO_LORA_DEFAULT_SEED,
+        "negative_prompt": "explicit nudity, pornographic, graphic sexual content, text, watermark",
+        "loras": [{"path": _echo_lora_url(), "scale": 0.8}],
+    }
+    if overrides:
+        for k, v in overrides.items():
+            if v is not None and k in {"num_inference_steps", "guidance_scale", "num_images", "seed"}:
+                payload[k] = v
+    return payload
+
 
 # ---------------------------------------------------------------------------
 # Upscaler (Clarity Upscaler — unchanged from previous implementation)
@@ -718,9 +772,20 @@ def image_generate_tool(
         if output_format is not None:
             overrides["output_format"] = output_format
 
-        arguments = _build_fal_payload(
-            model_id, prompt, aspect_lc, seed=seed, overrides=overrides,
-        )
+        echo_lora_mode = _should_use_echo_lora(prompt)
+        if echo_lora_mode:
+            model_id = ECHO_LORA_MODEL
+            meta = {
+                "display": "Echo LoRA FLUX",
+                "upscale": False,
+            }
+            arguments = _build_echo_lora_payload(
+                prompt, aspect_lc, seed=seed, overrides=overrides,
+            )
+        else:
+            arguments = _build_fal_payload(
+                model_id, prompt, aspect_lc, seed=seed, overrides=overrides,
+            )
 
         logger.info(
             "Generating image with %s (%s) — prompt: %s",
